@@ -1,0 +1,55 @@
+# Ambientes Virtuais
+venv/
+.venv/
+env/
+ENV/
+
+# Python Cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyc
+
+# Variaveis de Ambiente e Segredos
+.env
+*.env.local
+
+# Modelos LLM Locais (Arquivos binarios pesados GGUF)
+*.gguf
+data/models/*.gguf
+
+# Bancos de Dados SQLite Operacionais e Analiticos
+*.db
+*.db-wal
+*.db-shm
+data/db/*
+!data/db/.gitkeep
+
+# Backups Compactados e Hashes
+*.zst
+*.sha256
+data/backups/*
+!data/backups/.gitkeep
+
+# Modelos
+data/models/*
+!data/models/.gitkeep
+
+# Planilhas
+data/planilhas/*.tmp
+data/planilhas/~$*
+
+# Arquivos Fiscais Temporarios e PDFs de Clientes
+data/danfes/*
+!data/danfes/.gitkeep
+data/inbox/*
+!data/inbox/.gitkeep
+
+# Planilhas Temporarias / Locks de Excel
+~$*.xlsx
+*.tmp
+
+# Logs e IDEs
+*.log
+.vscode/
+.idea/
