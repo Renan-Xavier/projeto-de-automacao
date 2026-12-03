@@ -1,4 +1,4 @@
-# AutoFinance AI — Automação de Cobrança, Leitura de DANFEs & Backup Redundante
+# AutoFinance AI — Cobrança, DANFEs & Backups com Criptografia Pós-Quântica
 
 ![Python](https://img.shields.io/badge/Python-3.12%20%7C%203.14-3776AB?style=for-the-badge&logo=python&logoColor=white)
 ![CustomTkinter](https://img.shields.io/badge/GUI-CustomTkinter-blue?style=for-the-badge)
@@ -24,7 +24,7 @@ O **AutoFinance AI** resolve esses dois gargalos executando a esteira completa n
 * Consulta se a DANFE já está gerada ou solicita a emissão ao robô gerador.
 * Trava determinística: cruza CNPJ e Valor do PDF/XML com a planilha antes de qualquer disparo.
 * Monitora e-mails recebidos, extrai dados de despesas via LLM local embarcada (sem vazar dados para a nuvem) e alimenta o Power BI.
-* Sistema de resiliência extrema: motor de backup de 2 em 2 e 10 em 10 com compressão Zstandard e fallback automático anti-corrupção.
+* Sistema de resiliência extrema: motor de backup de 2 em 2 e 10 em 10 com compressão Zstandard, cifragem híbrida pós-quântica (**X25519 + ML-KEM-768 + AES-256-GCM**), assinatura **ML-DSA-65** (FIPS 204), recuperação de emergência via **Shamir's Secret Sharing** e fallback automático anti-corrupção.
 
 ---
 

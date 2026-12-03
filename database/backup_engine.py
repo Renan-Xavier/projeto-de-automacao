@@ -1,3 +1,5 @@
+import io
+import json
 import os
 import tarfile
 import hashlib
@@ -5,7 +7,7 @@ import sqlite3
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Tuple, Dict, Any, Optional
+from typing import Tuple, Dict, Any, List, Optional
 import zstandard as zstd
 
 from config.settings import (
@@ -15,18 +17,22 @@ from config.settings import (
     BACKUP_CURTO_SHA,
     BACKUP_LONGO_ZST,
     BACKUP_LONGO_SHA,
-    BACKUPS_DIR
+    BACKUPS_DIR,
+    KEYS_DIR,
 )
+from database.pqc_vault import PQCBackupVault
 
 
 class BackupEngine:
     """
-    Motor de Backup Redundante com Compressao Zstandard (Nivel 10) e Verificacao SHA-256.
-    Executa a regra 2 em 2 (curto prazo) e 10 em 10 (longo prazo), com fallback automatico no Reset.
+    Motor de Backup Redundante com Compressao Zstandard (Nivel 10),
+    Cifragem Pos-Quantica Hibrida (X25519 + ML-KEM-768 + AES-256-GCM)
+    e Assinatura Digital ML-DSA-65 (FIPS 204), com recuperacao de emergencia via Shamir.
     """
 
-    def __init__(self):
+    def __init__(self, vault: Optional[PQCBackupVault] = None):
         BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
+        self.vault = vault or PQCBackupVault.load_or_create(KEYS_DIR)
 
     @staticmethod
     def calcular_sha256(arquivo_path: Path) -> str:
@@ -51,9 +57,10 @@ class BackupEngine:
     def gerar_backup_pacote(self, destino_zst: Path, destino_sha: Path) -> str:
         """
         Cria um snapshot consistente dos bancos operacionais, empacota em tar,
-        comprime com Zstandard nivel 10 e salva a assinatura SHA-256.
+        comprime com Zstandard nivel 10, cifra com envelope hibrido ML-KEM-768
+        e grava o manifesto assinado com ML-DSA-65.
         """
-        temp_dir = Path(tempfile.mkdtemp(prefix="ecofleet_backup_"))
+        temp_dir = Path(tempfile.mkdtemp(prefix="autofinance_backup_"))
         try:
             snap_cobranca = temp_dir / "operacional_cobranca.db"
             snap_despesas = temp_dir / "operacional_despesas.db"
@@ -68,19 +75,32 @@ class BackupEngine:
                 if snap_despesas.exists():
                     tar.add(snap_despesas, arcname="operacional_despesas.db")
 
-            # Compressao Zstandard Nivel 10
+            # Compressao Zstandard Nivel 10 em memoria antes da cifragem PQC
             cctx = zstd.ZstdCompressor(level=10)
-            with open(tar_path, "rb") as f_in, open(destino_zst, "wb") as f_out:
-                cctx.copy_stream(f_in, f_out)
+            compressed_buf = io.BytesIO()
+            with open(tar_path, "rb") as f_in:
+                cctx.copy_stream(f_in, compressed_buf)
 
-            # Gera hash SHA-256
-            hash_sha = self.calcular_sha256(destino_zst)
-            with open(destino_sha, "w", encoding="utf-8") as f_sha:
-                f_sha.write(hash_sha)
+            container_bytes, manifest = self.vault.seal_backup(
+                compressed_buf.getvalue(),
+                backup_name=destino_zst.name,
+            )
 
-            return hash_sha
+            destino_zst.write_bytes(container_bytes)
+            destino_sha.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+            return manifest["sha256"]
         finally:
             shutil.rmtree(temp_dir, ignore_errors=True)
+
+    def gerar_kit_emergencia_shamir(self, threshold: int = 2, total_shares: int = 3) -> List[Dict[str, Any]]:
+        """Divide a semente mestra PQC em fragmentos Shamir (k de n) para contingencia."""
+        return self.vault.export_emergency_shares(threshold=threshold, total_shares=total_shares)
+
+    def restaurar_com_shares_emergencia(self, share_records: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Reconstroi o cofre PQC via quorum Shamir e aciona o Reset de Emergencia."""
+        self.vault = PQCBackupVault.from_emergency_shares(share_records)
+        return self.executar_reset_emergencia()
 
     def processar_gatilho_envio(self, total_enviados: int) -> Optional[str]:
         """
@@ -91,11 +111,11 @@ class BackupEngine:
         resultado = None
         if total_enviados > 0 and total_enviados % 2 == 0:
             hash_curto = self.gerar_backup_pacote(BACKUP_CURTO_ZST, BACKUP_CURTO_SHA)
-            resultado = f"Backup 2 em 2 gerado: {hash_curto[:8]}"
+            resultado = f"Backup PQC 2 em 2 gerado: {hash_curto[:8]}"
 
         if total_enviados > 0 and total_enviados % 10 == 0:
             hash_longo = self.gerar_backup_pacote(BACKUP_LONGO_ZST, BACKUP_LONGO_SHA)
-            resultado = f"Backup 10 em 10 consolidado: {hash_longo[:8]}"
+            resultado = f"Backup PQC 10 em 10 consolidado: {hash_longo[:8]}"
 
         return resultado
 
@@ -103,19 +123,39 @@ class BackupEngine:
         """
         Valida:
         1. Existencia dos arquivos
-        2. Hash SHA-256
+        2. Manifesto PQC (SHA-256 + assinatura ML-DSA-65 + decifragem X25519/ML-KEM-768)
+           ou fallback de leitura para .sha256 legado em texto puro
         3. Descompressao Zstandard
         4. PRAGMA integrity_check em cada banco SQLite extraido
         """
         if not zst_path.exists() or not sha_path.exists():
-            return False, "Arquivos de backup ou hash nao encontrados.", None
+            return False, "Arquivos de backup ou manifesto nao encontrados.", None
 
-        # Valida hash SHA-256
-        with open(sha_path, "r", encoding="utf-8") as f:
-            hash_esperado = f.read().strip()
-        hash_calculado = self.calcular_sha256(zst_path)
-        if hash_calculado != hash_esperado:
-            return False, f"Hash SHA-256 divergente! Calculado: {hash_calculado[:8]} != Esperado: {hash_esperado[:8]}", None
+        raw_manifest = sha_path.read_text(encoding="utf-8").strip()
+        container_bytes = zst_path.read_bytes()
+
+        if raw_manifest.startswith("{"):
+            try:
+                manifest = json.loads(raw_manifest)
+            except json.JSONDecodeError as exc:
+                return False, f"Manifesto PQC corrompido: {exc}", None
+
+            ok_pqc, msg_pqc, zst_plaintext = self.vault.verify_and_open_backup(
+                container_bytes,
+                manifest,
+                backup_name=zst_path.name,
+            )
+            if not ok_pqc:
+                return False, msg_pqc, None
+        else:
+            hash_calculado = hashlib.sha256(container_bytes).hexdigest()
+            if hash_calculado != raw_manifest:
+                return (
+                    False,
+                    f"Hash SHA-256 divergente! Calculado: {hash_calculado[:8]} != Esperado: {raw_manifest[:8]}",
+                    None,
+                )
+            zst_plaintext = container_bytes
 
         # Descompacta em pasta temporaria
         extract_dir = Path(tempfile.mkdtemp(prefix="check_restore_"))
@@ -123,8 +163,8 @@ class BackupEngine:
             dctx = zstd.ZstdDecompressor()
             tar_temp = extract_dir / "uncompressed.tar"
 
-            with open(zst_path, "rb") as f_in, open(tar_temp, "wb") as f_out:
-                dctx.copy_stream(f_in, f_out)
+            with open(tar_temp, "wb") as f_out:
+                dctx.copy_stream(io.BytesIO(zst_plaintext), f_out)
 
             with tarfile.open(tar_temp, "r") as tar:
                 tar.extractall(extract_dir)
@@ -139,7 +179,7 @@ class BackupEngine:
                 if check_result != "ok":
                     return False, f"Falha no PRAGMA integrity_check em {db_file.name}: {check_result}", None
 
-            return True, "Pacote integro e aprovado em todas as checagens.", extract_dir
+            return True, "Pacote PQC integro, autenticado e aprovado em todas as checagens.", extract_dir
         except Exception as e:
             shutil.rmtree(extract_dir, ignore_errors=True)
             return False, f"Erro na descompressao ou leitura do pacote: {str(e)}", None

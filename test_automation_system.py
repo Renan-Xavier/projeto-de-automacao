@@ -142,6 +142,60 @@ class TestAutomationSystem(unittest.TestCase):
         self.assertGreater(total_bi, 0)
         print(f"[OK] Teste 4: Notas fiscais tomadas lidas ({processadas}) e consolidadas no analitico_bi_raiox.db ({total_bi}).")
 
+    def test_05_backup_pqc_cifrado_e_bloqueio_de_forja_mldsa65(self):
+        """
+        Prova que:
+        1. O arquivo de backup no disco esta cifrado em envelope PQC1 (nao Zstandard em texto aberto)
+        2. Mesmo se um atacante adulterar o arquivo E recalcular o SHA-256 no manifesto,
+           a verificacao ML-DSA-65 bloqueia a restauracao maliciosa.
+        """
+        import hashlib
+        import json
+        from database.pqc_vault import ENVELOPE_MAGIC, SIGNATURE_ALGORITHM
+
+        self.backup.gerar_backup_pacote(BACKUP_CURTO_ZST, BACKUP_CURTO_SHA)
+        raw_bytes = BACKUP_CURTO_ZST.read_bytes()
+
+        # Deve comecar com PQC1, nunca com magic bytes Zstd (0x28 0xB5 0x2F 0xFD)
+        self.assertTrue(raw_bytes.startswith(ENVELOPE_MAGIC))
+        self.assertFalse(raw_bytes.startswith(b"\x28\xb5\x2f\xfd"))
+
+        manifest = json.loads(BACKUP_CURTO_SHA.read_text(encoding="utf-8"))
+        self.assertEqual(manifest["signature_algorithm"], SIGNATURE_ALGORITHM)
+
+        # Atacante substitui o backup E atualiza o hash SHA-256 no manifesto para tentar enganar o sistema
+        forged_payload = b"PQC1" + b"\x00" * 64 + b"FORGED_BACKUP_DATA"
+        BACKUP_CURTO_ZST.write_bytes(forged_payload)
+        manifest["sha256"] = hashlib.sha256(forged_payload).hexdigest()
+        BACKUP_CURTO_SHA.write_text(json.dumps(manifest), encoding="utf-8")
+
+        valido, motivo, _ = self.backup.validar_integridade_pacote(BACKUP_CURTO_ZST, BACKUP_CURTO_SHA)
+        self.assertFalse(valido, "Backup forjado com SHA-256 recalculado deveria falhar na assinatura ML-DSA-65!")
+        self.assertIn("ML-DSA-65", motivo)
+        print(f"[OK] Teste 5: Forja de backup bloqueada pela assinatura ML-DSA-65 ({motivo}).")
+
+    def test_06_recuperacao_emergencia_shamir_2_de_3(self):
+        """
+        Prova que a semente mestra PQC pode ser dividida em 3 fragmentos Shamir (quorum 2-de-3),
+        reconstruida em um cofre limpo com qualquer par de fragmentos e usada para restaurar o backup.
+        """
+        from database.pqc_vault import PQCBackupVault, shamir_combine
+
+        self.backup.gerar_backup_pacote(BACKUP_CURTO_ZST, BACKUP_CURTO_SHA)
+        shares = self.backup.gerar_kit_emergencia_shamir(threshold=2, total_shares=3)
+        self.assertEqual(len(shares), 3)
+
+        # Menos de 2 fragmentos nao pode reconstruir
+        with self.assertRaises(ValueError):
+            shamir_combine([(shares[0]["index"], b"x" * 32)])
+
+        # Reconstroi cofre do zero usando apenas os fragmentos 2 e 3 (simulando perda da chave local)
+        recovered_vault = PQCBackupVault.from_emergency_shares([shares[1], shares[2]])
+        fresh_engine = BackupEngine(vault=recovered_vault)
+        resultado = fresh_engine.executar_reset_emergencia()
+        self.assertTrue(resultado["sucesso"], f"Restauracao via Shamir falhou: {resultado['mensagem']}")
+        print("[OK] Teste 6: Recuperacao de emergencia Shamir (2-de-3) reconstruiu o cofre PQC e restaurou o backup.")
+
 
 if __name__ == "__main__":
     unittest.main()
