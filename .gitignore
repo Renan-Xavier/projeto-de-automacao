@@ -31,6 +31,10 @@ data/db/*
 data/backups/*
 !data/backups/.gitkeep
 
+# Chaves Criptograficas Locais PQC
+data/keys/*
+!data/keys/.gitkeep
+
 # Modelos
 data/models/*
 !data/models/.gitkeep

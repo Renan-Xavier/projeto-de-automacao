@@ -12,11 +12,12 @@ DB_DIR = DATA_DIR / "db"
 PLANILHAS_DIR = DATA_DIR / "planilhas"
 DANFES_DIR = DATA_DIR / "danfes"
 BACKUPS_DIR = DATA_DIR / "backups"
+KEYS_DIR = DATA_DIR / "keys"
 MODELS_DIR = DATA_DIR / "models"
 INBOX_DIR = DATA_DIR / "inbox"
 
 # Garante a existencia de todas as pastas necessarias
-for folder in [DATA_DIR, DB_DIR, PLANILHAS_DIR, DANFES_DIR, BACKUPS_DIR, MODELS_DIR, INBOX_DIR]:
+for folder in [DATA_DIR, DB_DIR, PLANILHAS_DIR, DANFES_DIR, BACKUPS_DIR, KEYS_DIR, MODELS_DIR, INBOX_DIR]:
     folder.mkdir(parents=True, exist_ok=True)
 
 # Caminhos dos 3 bancos SQLite isolados
